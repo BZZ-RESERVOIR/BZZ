@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,user-scalable=yes">
+<title>Карта события «Резервуар» — редактор состава</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f172a;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+.app{max-width:1480px;margin:0 auto;padding:12px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+h1{font-size:18px;margin:0}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+button{border:0;border-radius:12px;padding:11px 14px;font-size:14px;font-weight:800;background:#22c55e;color:#052e16;cursor:pointer}
+button:hover{filter:brightness(1.1)}
+button.secondary{background:#334155;color:#e2e8f0}
+.summary-counter{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 10px;color:#e2e8f0;font-size:14px;font-weight:800}
+.summary-pill{background:#1e293b;border:1px solid #334155;border-radius:999px;padding:8px 12px}
+.canvas-wrap{overflow:auto;border-radius:16px;border:1px solid #334155;background:#020617}
+canvas{display:block;width:100%;height:auto;min-width:860px}
+.editor{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+.card{background:#1e293b;border:1px solid #334155;border-radius:16px;padding:12px}
+.card-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.card h2{font-size:16px;margin:0 0 8px;color:var(--c)}
+.mini{color:#94a3b8;font-size:12px;font-weight:700;white-space:nowrap}
+label{display:block;color:#94a3b8;font-size:12px;font-weight:800;margin:8px 0 4px}
+input,textarea{width:100%;border:1px solid #475569;background:#0f172a;color:#fff;border-radius:10px;padding:9px;font:14px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+input:focus,textarea:focus{outline:2px solid var(--c,#22c55e);border-color:transparent}
+textarea{min-height:86px;resize:vertical}
+.note{color:#94a3b8;font-size:12px;line-height:1.4}
+@media(max-width:740px){.editor{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="top">
+    <h1>Карта события «Резервуар» — редактор состава</h1>
+    <div class="actions">
+      <button class="secondary" onclick="resetData()">Сброс</button>
+      <button class="secondary" onclick="document.getElementById('bgFile').click()">Загрузить фон…</button>
+      <button onclick="downloadPNG()">Скачать PNG</button>
+      <button onclick="sharePNG()">Поделиться PNG</button>
+      <button class="secondary" onclick="openPNG()">Открыть PNG</button>
+    </div>
+  </div>
+  <div class="summary-counter">
+    <span class="summary-pill" id="pillMain">Основной состав: 0</span>
+    <span class="summary-pill" id="pillRes">Резерв: 0</span>
+  </div>
+  <div class="canvas-wrap"><canvas id="map" width="1640" height="1228"></canvas></div>
+  <p class="note">Основа — твоя карта события. Меняются только текстовые составы в рамках зон 1–5; фон не редактируется.
+  Данные сохраняются в браузере автоматически. Фон берётся из файла <b>map.jpg</b> рядом с index.html (или загрузи его кнопкой «Загрузить фон…»).</p>
+  <div class="editor" id="editor"></div>
+</div>
+<input type="file" id="bgFile" accept="image/*" hidden>
+
+<script>
+/* ===== Рамки зон на карте (доли от ширины/высоты картинки). Если текст чуть съедет — подправь тут. ===== */
+const BOXES = {
+  1:{x:.442,y:.678,w:.147,h:.241,color:'#f87171'}, // центр, красная зона
+  2:{x:.845,y:.104,w:.150,h:.301,color:'#fb923c'}, // верх-право, оранжевая
+  3:{x:.006,y:.600,w:.151,h:.300,color:'#facc15'}, // низ-лево, жёлтая
+  4:{x:.845,y:.607,w:.150,h:.300,color:'#4ade80'}, // низ-право, зелёная
+  5:{x:.006,y:.104,w:.152,h:.299,color:'#60a5fa'}  // верх-лево, синяя
+};
+const FONT='-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif';
+const DATA_KEY='reservoir-event-data-v1', BG_KEY='reservoir-event-bg-v1';
+const canvas=document.getElementById('map'), ctx=canvas.getContext('2d');
+let img=null, imgReady=false, saveTimer=null;
+
+const emptyGroups=()=>({1:{commander:'',main:'',reserve:''},2:{commander:'',main:'',reserve:''},3:{commander:'',main:'',reserve:''},4:{commander:'',main:'',reserve:''},5:{commander:'',main:'',reserve:''}});
+let state={groups:emptyGroups()};
+try{const s=JSON.parse(localStorage.getItem(DATA_KEY));if(s&&s.groups)state=s;}catch(e){}
+
+/* ---------- Редактор ---------- */
+const editor=document.getElementById('editor');
+for(let n=1;n<=5;n++){
+  const c=BOXES[n].color;
+  const card=document.createElement('section');
+  card.className='card'; card.style.setProperty('--c',c);
+  card.innerHTML=`<div class="card-head"><h2>ГРУППА ${n}</h2><span class="mini" id="cnt${n}"></span></div>
+    <label>Командир</label><input id="cmd${n}" placeholder="Имя командира">
+    <label>Основной состав</label><textarea id="main${n}" placeholder="Каждый игрок с новой строки"></textarea>
+    <label>Резерв</label><textarea id="res${n}" placeholder="Каждый игрок с новой строки"></textarea>`;
+  editor.appendChild(card);
+  document.getElementById('cmd'+n).value=state.groups[n].commander;
+  document.getElementById('main'+n).value=state.groups[n].main;
+  document.getElementById('res'+n).value=state.groups[n].reserve;
+  const bind=(id,key)=>document.getElementById(id).addEventListener('input',e=>{
+    state.groups[n][key]=e.target.value; draw(); updateCounters();
+    clearTimeout(saveTimer); saveTimer=setTimeout(save,300);
+  });
+  bind('cmd'+n,'commander'); bind('main'+n,'main'); bind('res'+n,'reserve');
+}
+function save(){try{localStorage.setItem(DATA_KEY,JSON.stringify(state));}catch(e){}}
+const splitLines=s=>(s||'').split(/\r?\n/).map(t=>t.trim()).filter(Boolean);
+
+function updateCounters(){
+  let m=0,r=0;
+  for(let n=1;n<=5;n++){
+    const a=splitLines(state.groups[n].main).length, b=splitLines(state.groups[n].reserve).length;
+    m+=a; r+=b;
+    document.getElementById('cnt'+n).textContent=`осн. ${a} · рез. ${b}`;
+  }
+  document.getElementById('pillMain').textContent='Основной состав: '+m;
+  document.getElementById('pillRes').textContent='Резерв: '+r;
+}
+
+/* ---------- Отрисовка ---------- */
+function wrapText(text,maxW){
+  const out=[]; let cur='';
+  for(const word of text.split(' ')){
+    const test=cur?cur+' '+word:word;
+    if(ctx.measureText(test).width<=maxW){cur=test;continue;}
+    if(cur){out.push(cur);cur='';}
+    let w=word;
+    while(ctx.measureText(w).width>maxW){
+      let k=w.length-1;
+      while(k>1&&ctx.measureText(w.slice(0,k)).width>maxW)k--;
+      out.push(w.slice(0,k)); w=w.slice(k);
+    }
+    cur=w;
+  }
+  if(cur)out.push(cur);
+  return out.length?out:[''];
+}
+function buildLines(n,fs,innerW){
+  const g=state.groups[n], lines=[];
+  const add=(text,o={})=>{
+    const size=Math.max(7,Math.round(fs*(o.scale||1)));
+    const font=(o.bold?'700 ':'400 ')+size+'px '+FONT;
+    ctx.font=font;
+    const lh=Math.round(size*1.34);
+    wrapText(text,innerW).forEach((t,i)=>lines.push({t,font,color:o.color||'#fff',lh,gap:i?0:(o.gap||0)}));
+  };
+  add('ГРУППА '+n,{bold:true,color:BOXES[n].color,scale:1.15});
+  const cmd=(g.commander||'').trim();
+  if(cmd)add('👑 '+cmd,{bold:true,color:'#fde68a',gap:Math.round(fs*.45)});
+  splitLines(g.main).forEach((t,i)=>add(t,{gap:i?0:Math.round(fs*.45)}));
+  const res=splitLines(g.reserve);
+  if(res.length){
+    add('РЕЗЕРВ',{bold:true,color:'#94a3b8',scale:.8,gap:Math.round(fs*.6)});
+    res.forEach(t=>add(t,{color:'#cbd5e1'}));
+  }
+  return {lines,total:lines.reduce((s,L)=>s+L.lh+L.gap,0)};
+}
+function drawGroup(n){
+  const b=BOXES[n],W=canvas.width,H=canvas.height;
+  const x=b.x*W,y=b.y*H,w=b.w*W,h=b.h*H;
+  const padX=w*.08,padY=h*.055,innerW=w-2*padX,innerH=h-2*padY;
+  let fs=Math.max(10,Math.round(w*.085)),built;
+  for(;fs>=8;fs--){built=buildLines(n,fs,innerW);if(built.total<=innerH)break;}
+  let cy=y+padY+Math.max(0,(innerH-built.total)/2);
+  ctx.save();
+  ctx.textAlign='center';
+  ctx.shadowColor='rgba(0,0,0,.85)';ctx.shadowBlur=Math.max(3,fs*.25);ctx.shadowOffsetY=1;
+  for(const L of built.lines){cy+=L.gap;ctx.font=L.font;ctx.fillStyle=L.color;ctx.fillText(L.t,x+w/2,cy+L.lh*.8);cy+=L.lh;}
+  ctx.restore();
+}
+function draw(){
+  if(!imgReady)return;
+  ctx.drawImage(img,0,0);
+  for(let n=1;n<=5;n++)drawGroup(n);
+}
+function drawPlaceholder(){
+  ctx.fillStyle='#0b1220';ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle='#e2e8f0';ctx.textAlign='center';
+  ctx.font='700 44px '+FONT;
+  ctx.fillText('Не найден фон карты',canvas.width/2,canvas.height/2-40);
+  ctx.font='400 30px '+FONT;ctx.fillStyle='#94a3b8';
+  ctx.fillText('Положи файл map.jpg рядом с index.html',canvas.width/2,canvas.height/2+20);
+  ctx.fillText('или нажми «Загрузить фон…» и выбери свою картинку',canvas.width/2,canvas.height/2+64);
+}
+
+/* ---------- Загрузка фона ---------- */
+function setImage(src){
+  return new Promise((res,rej)=>{
+    const i=new Image();
+    i.onload=()=>{img=i;canvas.width=i.naturalWidth;canvas.height=i.naturalHeight;imgReady=true;draw();res();};
+    i.onerror=rej; i.src=src;
+  });
+}
+(async()=>{
+  let saved=null; try{saved=localStorage.getItem(BG_KEY);}catch(e){}
+  const list=[...(saved?[saved]:[]),'map.jpg','map.jpeg','map.png','map.webp'];
+  for(const s of list){try{await setImage(s);updateCounters();return;}catch(e){}}
+  drawPlaceholder();updateCounters();
+})();
+document.getElementById('bgFile').addEventListener('change',e=>{
+  const f=e.target.files[0]; if(!f)return;
+  const r=new FileReader();
+  r.onload=async()=>{await setImage(r.result);try{localStorage.setItem(BG_KEY,r.result);}catch(err){}};
+  r.readAsDataURL(f); e.target.value='';
+});
+
+/* ---------- Кнопки ---------- */
+function resetData(){
+  if(!confirm('Очистить все составы и командиров?'))return;
+  state={groups:emptyGroups()};
+  for(let n=1;n<=5;n++){
+    document.getElementById('cmd'+n).value='';
+    document.getElementById('main'+n).value='';
+    document.getElementById('res'+n).value='';
+  }
+  save();draw();updateCounters();
+}
+function needMap(){if(!imgReady){alert('Сначала загрузи фон карты (map.jpg или кнопка «Загрузить фон…»).');return true;}return false;}
+function downloadPNG(){
+  if(needMap())return;
+  canvas.toBlob(b=>{
+    if(!b)return;
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(b);a.download='rezervuar-sostav.png';a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  },'image/png');
+}
+function sharePNG(){
+  if(needMap())return;
+  canvas.toBlob(async b=>{
+    if(!b)return;
+    const file=new File([b],'rezervuar-sostav.png',{type:'image/png'});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){
+      try{await navigator.share({files:[file],title:'Резервуар — состав'});}catch(e){}
+    }else{alert('Браузер не поддерживает «Поделиться» — скачиваю PNG.');downloadPNG();}
+  },'image/png');
+}
+function openPNG(){
+  if(needMap())return;
+  const w=window.open('','_blank');
+  if(!w){alert('Разрешите всплывающие окна для этой страницы.');return;}
+  canvas.toBlob(b=>{if(b)w.location=URL.createObjectURL(b);else w.close();},'image/png');
+}
+</script>
+</body>
+</html>
